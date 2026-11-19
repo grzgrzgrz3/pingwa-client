@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/pypi/l/pingwa.svg)](https://github.com/grzgrzgrz3/pingwa-client/blob/main/LICENSE)
 
 WhatsApp notifications for AI agents and scripts with **zero setup** — no Meta
-account, no templates, no dashboard: text "join", get an API key,
+account, no templates, no dashboard: text "join mcp", get an API key,
 `curl → WhatsApp in 60s`. Two-way human-in-the-loop: your agent asks, you tap
 a button to answer. From your terminal or an MCP client.
 
@@ -21,7 +21,7 @@ this client is not.
 No install needed with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-export PINGWA_KEY=pw_your_key          # get one: send "join" on WhatsApp to the service number
+export PINGWA_KEY=pw_your_key          # get one: send "join mcp" on WhatsApp to the service number
 uvx pingwa send "build finished ✅"     # notify your own phone
 echo "deploy done" | uvx pingwa send -  # from stdin
 uvx pingwa ask "Deploy to prod?" --button yes --button no   # wait for a reply from your phone
