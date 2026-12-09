@@ -1,0 +1,10 @@
+{
+  "name": "pingwa",
+  "version": "0.5.0",
+  "description": "WhatsApp notifications and human-in-the-loop for AI agents: notify, ask and wait for the reply, schedule. Sign in with OAuth on first use.",
+  "mcpServers": {
+    "pingwa": {
+      "httpUrl": "https://pingwa.dev/mcp"
+    }
+  }
+}

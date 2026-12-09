@@ -1,0 +1,10 @@
+{
+  "name": "pingwa",
+  "description": "WhatsApp notifications and human-in-the-loop for AI agents: the agent sends you a WhatsApp message or asks and waits for your reply.",
+  "version": "0.5.0",
+  "author": { "name": "pingwa", "url": "https://pingwa.dev" },
+  "homepage": "https://pingwa.dev/assistant",
+  "repository": "https://github.com/grzgrzgrz3/pingwa-client",
+  "license": "MIT",
+  "keywords": ["whatsapp", "notifications", "human-in-the-loop", "mcp"]
+}
