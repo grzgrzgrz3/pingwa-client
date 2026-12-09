@@ -193,3 +193,26 @@ def test_from_env_reads_key_and_base(monkeypatch):
     monkeypatch.setenv("PINGWA_BASE_URL", "http://localhost:8000")
     c = PingwaClient.from_env()
     assert c.key == "pw_abc" and c.base_url == "http://localhost:8000"
+
+
+@respx.mock
+def test_notify_image_path_sends_image_base64(tmp_path):
+    import base64
+    import json as _json
+    f = tmp_path / "a.jpg"
+    f.write_bytes(b"\xff\xd8\xff\xe0data")
+    route = respx.post(f"{BASE}/v1/notify").respond(202, json={"id": "m1", "status": "queued"})
+    _client().notify("caption", image_path=str(f))
+    sent = _json.loads(route.calls.last.request.content)
+    assert sent == {"text": "caption",
+                    "image_base64": base64.b64encode(b"\xff\xd8\xff\xe0data").decode()}
+
+
+def test_notify_image_path_over_limit_raises_before_sending(tmp_path, monkeypatch):
+    from pingwa.client import http
+    monkeypatch.setattr(http, "IMAGE_MAX_BYTES", 4)
+    f = tmp_path / "a.png"
+    f.write_bytes(b"12345")
+    with pytest.raises(PingwaError) as e:
+        _client().notify("caption", image_path=str(f))
+    assert e.value.code == "image_too_large"

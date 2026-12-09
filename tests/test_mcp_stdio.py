@@ -13,7 +13,8 @@ def _factory():
 async def test_server_exposes_frozen_tool_set():
     mcp = build_server(client_factory=_factory)
     names = {t.name for t in await mcp.list_tools()}
-    assert names == {"notify", "check_status", "upgrade", "ask", "check_replies"}
+    assert names == {"notify", "check_status", "upgrade", "ask", "check_replies",
+                     "schedule", "list_schedules", "cancel_schedule"}  # sched-01 added three
 
 
 @respx.mock
@@ -76,3 +77,31 @@ async def test_tools_have_descriptions():
     mcp = build_server(client_factory=_factory)
     for t in await mcp.list_tools():
         assert t.description  # agent-readable descriptions present
+
+
+@respx.mock
+async def test_schedule_tool_registers_and_returns_the_local_time():
+    route = respx.post(f"{BASE}/v1/schedules").respond(201, json={
+        "id": "s1", "name": "pills", "registered": "Registered: the first run is at "
+        "2026-11-14T09:00:00+01:00 (Europe/Warsaw). Tell the user this local time.",
+        "note": "sent as a template and counts toward the monthly quota"})
+    mcp = build_server(client_factory=_factory)
+    _, structured = await mcp.call_tool("schedule", {"text": "pills", "cron": "0 9 * * *"})
+    assert "2026-11-14T09:00:00+01:00" in structured["result"]
+    assert "template" in structured["result"]
+    import json
+    assert json.loads(route.calls.last.request.content) == {"text": "pills",
+                                                           "cron": "0 9 * * *"}
+
+
+@respx.mock
+async def test_list_and_cancel_schedule_tools():
+    respx.get(f"{BASE}/v1/schedules").respond(200, json={"limit": 2, "schedules": [{
+        "id": "s1", "name": "pills", "kind": "every", "every_s": 900, "status": "active",
+        "next_run_local": "2026-11-14T09:00:00+01:00", "text": "pills"}]})
+    gone = respx.delete(f"{BASE}/v1/schedules/s1").respond(200, json={"deleted": True})
+    mcp = build_server(client_factory=_factory)
+    _, listed = await mcp.call_tool("list_schedules", {})
+    assert "pills" in listed["result"] and "every 900 s" in listed["result"]
+    _, done = await mcp.call_tool("cancel_schedule", {"name": "pills"})
+    assert gone.called and "deleted" in done["result"]

@@ -283,3 +283,95 @@ def test_webhooks_rm_404_from_server_exit_1(monkeypatch, capsys):
         "error": "webhook_not_found", "message": "gone",
         "action": "GET /v1/webhooks to list."}})
     assert main(["webhooks", "rm", "wh1"]) == EXIT_ERR
+
+
+# --- sched-01: pingwa schedule ---------------------------------------------------------
+
+_SCHED = {"id": "s1", "name": "pills", "kind": "cron", "cron": "0 9 * * *",
+          "timezone": "Europe/Warsaw", "status": "active", "text": "take the pills",
+          "next_run_local": "2026-11-14T09:00:00+01:00", "paused_reason": None,
+          "last_error": None}
+
+
+@respx.mock
+def test_schedule_add_sends_only_the_given_fields(monkeypatch, capsys):
+    _env(monkeypatch)
+    route = respx.post(f"{BASE}/v1/schedules").respond(201, json={
+        **_SCHED, "registered": "Registered: the first run is at 2026-11-14T09:00:00+01:00 "
+                                "(Europe/Warsaw). Tell the user this local time.",
+        "note": "sent as a template"})
+    rc = main(["schedule", "add", "take the pills", "--cron", "0 9 * * *", "--name", "pills",
+               "--tz", "Europe/Warsaw"])
+    assert rc == EXIT_OK
+    assert json.loads(route.calls.last.request.content) == {
+        "text": "take the pills", "cron": "0 9 * * *", "timezone": "Europe/Warsaw",
+        "name": "pills"}
+    out = capsys.readouterr().out
+    assert "Scheduled" in out and "2026-11-14T09:00:00+01:00" in out and "template" in out
+
+
+@respx.mock
+def test_schedule_add_every_and_buttons(monkeypatch, capsys):
+    _env(monkeypatch)
+    route = respx.post(f"{BASE}/v1/schedules").respond(201, json=_SCHED)
+    assert main(["schedule", "add", "water?", "--every", "3600", "--button", "Done"]) == EXIT_OK
+    assert json.loads(route.calls.last.request.content) == {
+        "text": "water?", "every_s": 3600, "buttons": ["Done"]}
+
+
+@respx.mock
+def test_schedule_list_and_rm_by_name(monkeypatch, capsys):
+    _env(monkeypatch)
+    respx.get(f"{BASE}/v1/schedules").respond(200, json={"schedules": [_SCHED], "limit": 2})
+    gone = respx.delete(f"{BASE}/v1/schedules/s1").respond(200, json={"deleted": True})
+    assert main(["schedule"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "pills" in out and "next 2026-11-14T09:00:00+01:00" in out
+    assert main(["schedule", "rm", "PILLS"]) == EXIT_OK
+    assert gone.called
+
+
+@respx.mock
+def test_schedule_pause_and_resume(monkeypatch, capsys):
+    _env(monkeypatch)
+    respx.get(f"{BASE}/v1/schedules").respond(200, json={"schedules": [_SCHED], "limit": 2})
+    patch = respx.patch(f"{BASE}/v1/schedules/s1").respond(200, json=_SCHED)
+    assert main(["schedule", "pause", "pills"]) == EXIT_OK
+    assert json.loads(patch.calls.last.request.content) == {"paused": True}
+    assert main(["schedule", "resume", "s1"]) == EXIT_OK
+    assert json.loads(patch.calls.last.request.content) == {"paused": False}
+
+
+def test_schedule_rm_needs_a_name(monkeypatch, capsys):
+    _env(monkeypatch)
+    assert main(["schedule", "rm"]) == EXIT_ERR
+
+
+@respx.mock
+def test_schedule_plan_limit_exits_quota(monkeypatch, capsys):
+    _env(monkeypatch)
+    respx.post(f"{BASE}/v1/schedules").respond(402, json={"detail": {
+        "error": "plan_limit", "limit": "schedules", "message": "2 schedules",
+        "action": "upgrade"}})
+    assert main(["schedule", "add", "x", "--every", "900"]) == EXIT_QUOTA
+
+
+@respx.mock
+def test_send_image_sends_the_file_as_base64(monkeypatch, capsys, tmp_path):
+    """img-01: --image PATH uploads the file with the call (image_base64), no URL needed."""
+    import base64
+    _env(monkeypatch)
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    f = tmp_path / "shot.png"
+    f.write_bytes(png)
+    route = respx.post(f"{BASE}/v1/notify").respond(
+        202, json={"id": "m3", "billing_class": "window_free", "status": "queued"})
+    assert main(["send", "--image", str(f), "build failed"]) == EXIT_OK
+    sent = json.loads(route.calls.last.request.content)
+    assert sent == {"text": "build failed", "image_base64": base64.b64encode(png).decode()}
+
+
+def test_send_image_missing_file_exit_1(monkeypatch, capsys, tmp_path):
+    _env(monkeypatch)
+    assert main(["send", "--image", str(tmp_path / "nope.png"), "x"]) == EXIT_ERR
+    assert "Cannot read the image" in capsys.readouterr().err

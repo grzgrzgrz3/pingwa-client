@@ -5,12 +5,16 @@ client works without any server dependency installed.
 Every error is raised as a PingwaError carrying the server's self-describing
 `action` string verbatim, so an agent reading the message knows what to do next.
 """
+import base64
 import os
 from urllib.parse import urlencode
 
 import httpx
 
 DEFAULT_BASE_URL = "https://pingwa.dev"
+# The server's image limit (WhatsApp's: PNG, JPEG or static WebP, 5 MB). Checked here too
+# so a wrong path never reads a huge file into memory.
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
 ENV_KEY = "PINGWA_KEY"
 ENV_BASE = "PINGWA_BASE_URL"
 
@@ -69,19 +73,44 @@ class PingwaClient:
             ) from exc
         return _parse(r)
 
-    def notify(self, text: str, image_url: str | None = None) -> dict:
-        return self._request("POST", "/v1/notify", _notify_body(text, image_url))
+    def notify(self, text: str, image_url: str | None = None, to: str | list[str] = "me",
+               ack: bool = False, actions: list | None = None, topic: str | None = None,
+               ref: str | None = None, priority: str | None = None,
+               image_path: str | None = None) -> dict:
+        """`to`: "me" (default, your own phone), "team" (you plus every active member of
+        your team) or a list of member ids / names (and "me"). `ack=True` adds an "On it"
+        button (in-window copies only); to a group the first tap wins and the others are
+        told. Read the tap with GET /v1/messages/{id}/reply.
+
+        `actions`: buttons under the alert, up to 3: an action id, "ack", "snooze" or
+        {"snooze": minutes}. `topic`: what the alert is about (a Snooze tap mutes later
+        alerts with it: the answer is then {"suppressed": true, ...}). `ref`: your own
+        string, sent back with an action's run as `context.ref`.
+
+        `priority`: "urgent", "normal" (the server's default) or "low". During the
+        number's quiet hours a normal or low notification is held and goes when they end
+        (the answer is then {"status": "held", "held_until", ...}); urgent goes at once.
+
+        `image_path`: a local PNG, JPEG or static WebP (at most 5 MB) sent with the
+        message, so it needs no public URL; the text is its caption. Like image_url it is
+        shown as an image only while your reply window is open."""
+        return self._request("POST", "/v1/notify",
+                             _notify_body(text, image_url, to, ack, actions, topic, ref,
+                                          priority, image_path))
 
     def me(self) -> dict:
         return self._request("GET", "/v1/me")
 
-    def ask(self, text: str, buttons: list[str] | None = None, timeout: int = 60) -> dict:
+    def ask(self, text: str, buttons: list[str] | None = None, timeout: int = 60,
+            to: str | list[str] = "me", mode: str | None = None) -> dict:
         """Send a question and block until the human replies on WhatsApp (free text
         or a button tap) or `timeout` seconds pass. On timeout the server raises a
         408 (code 'ask_timeout') — the question was still delivered and the answer
         stays retrievable via check_replies. The HTTP read timeout is set above the
-        server's long-poll so the wait completes client-side."""
-        return self._request("POST", "/v1/ask", _ask_body(text, buttons, timeout),
+        server's long-poll so the wait completes client-side. `to` as in notify: to a
+        group, the first answer wins and the reply says who gave it (`mode="first"`, the
+        default); `mode="all"` collects every member's answer (`answers` + `pending`)."""
+        return self._request("POST", "/v1/ask", _ask_body(text, buttons, timeout, to, mode),
                              timeout=timeout + 15)
 
     def check_replies(self, since: str | None = None, wait: int = 0) -> dict:
@@ -127,6 +156,29 @@ class PingwaClient:
         """Delete one webhook by id (list_webhooks gives the ids)."""
         return self._request("DELETE", f"/v1/webhooks/{webhook_id}")
 
+    def create_schedule(self, text: str, *, at: str | None = None, every_s: int | None = None,
+                        cron: str | None = None, timezone: str | None = None,
+                        name: str | None = None, buttons: list[str] | None = None) -> dict:
+        """Register a scheduled send to your own phone: exactly one of `at` (ISO 8601),
+        `every_s` (seconds, >= 900) or `cron` (5 fields, in `timezone`; default: your
+        phone country's zone). Returns the schedule with `next_run_local`, `registered`
+        (the sentence to tell the user) and `note`."""
+        return self._request("POST", "/v1/schedules", _schedule_body(
+            text, at=at, every_s=every_s, cron=cron, timezone=timezone, name=name,
+            buttons=buttons))
+
+    def list_schedules(self) -> dict:
+        """{schedules: [...], limit}: your number's schedules (active, paused, done)."""
+        return self._request("GET", "/v1/schedules")
+
+    def set_schedule_paused(self, schedule_id: str, paused: bool) -> dict:
+        """Pause or resume one schedule (resume resets its refused streak)."""
+        return self._request("PATCH", f"/v1/schedules/{schedule_id}", {"paused": paused})
+
+    def delete_schedule(self, schedule_id: str) -> dict:
+        """Delete one schedule by id (list_schedules gives the ids)."""
+        return self._request("DELETE", f"/v1/schedules/{schedule_id}")
+
 
 class AsyncPingwaClient:
     """Async twin of PingwaClient, for callers already on an event loop (the remote
@@ -152,15 +204,23 @@ class AsyncPingwaClient:
             ) from exc
         return _parse(r)
 
-    async def notify(self, text: str, image_url: str | None = None) -> dict:
-        return await self._request("POST", "/v1/notify", _notify_body(text, image_url))
+    async def notify(self, text: str, image_url: str | None = None,
+                     to: str | list[str] = "me", ack: bool = False,
+                     actions: list | None = None, topic: str | None = None,
+                     ref: str | None = None, priority: str | None = None,
+                     image_path: str | None = None) -> dict:
+        return await self._request("POST", "/v1/notify",
+                                   _notify_body(text, image_url, to, ack, actions, topic, ref,
+                                                priority, image_path))
 
     async def me(self) -> dict:
         return await self._request("GET", "/v1/me")
 
-    async def ask(self, text: str, buttons: list[str] | None = None, timeout: int = 60) -> dict:
+    async def ask(self, text: str, buttons: list[str] | None = None, timeout: int = 60,
+                  to: str | list[str] = "me", mode: str | None = None) -> dict:
         """Async twin of PingwaClient.ask."""
-        return await self._request("POST", "/v1/ask", _ask_body(text, buttons, timeout),
+        return await self._request("POST", "/v1/ask",
+                                   _ask_body(text, buttons, timeout, to, mode),
                                    timeout=timeout + 15)
 
     async def check_replies(self, since: str | None = None, wait: int = 0) -> dict:
@@ -199,19 +259,86 @@ class AsyncPingwaClient:
         """Async twin of PingwaClient.delete_webhook."""
         return await self._request("DELETE", f"/v1/webhooks/{webhook_id}")
 
+    async def create_schedule(self, text: str, *, at: str | None = None,
+                              every_s: int | None = None, cron: str | None = None,
+                              timezone: str | None = None, name: str | None = None,
+                              buttons: list[str] | None = None) -> dict:
+        """Async twin of PingwaClient.create_schedule."""
+        return await self._request("POST", "/v1/schedules", _schedule_body(
+            text, at=at, every_s=every_s, cron=cron, timezone=timezone, name=name,
+            buttons=buttons))
 
-def _notify_body(text: str, image_url: str | None) -> dict:
+    async def list_schedules(self) -> dict:
+        """Async twin of PingwaClient.list_schedules."""
+        return await self._request("GET", "/v1/schedules")
+
+    async def delete_schedule(self, schedule_id: str) -> dict:
+        """Async twin of PingwaClient.delete_schedule."""
+        return await self._request("DELETE", f"/v1/schedules/{schedule_id}")
+
+
+def _with_to(body: dict, to: str | list[str] | None) -> dict:
+    """`to` goes on the wire only when it is not "me", so a default call sends exactly
+    the body it always did."""
+    if to is not None and to != "me":
+        body["to"] = to
+    return body
+
+
+def _notify_body(text: str, image_url: str | None, to: str | list[str] | None = "me",
+                 ack: bool = False, actions: list | None = None, topic: str | None = None,
+                 ref: str | None = None, priority: str | None = None,
+                 image_path: str | None = None) -> dict:
     body: dict = {"text": text}
     if image_url:
         body["image_url"] = image_url
-    return body
+    if image_path:  # img-01: the file itself, as image_base64 (one JSON code path)
+        body["image_base64"] = _image_base64(image_path)
+    if ack:  # only when asked: a default call sends exactly the body it always did
+        body["ack"] = True
+    if actions:  # control-08: alert buttons, topic and ref, likewise only when given
+        body["actions"] = actions
+    if topic is not None:
+        body["topic"] = topic
+    if ref is not None:
+        body["ref"] = ref
+    if priority is not None:  # quiet-01: only when given
+        body["priority"] = priority
+    return _with_to(body, to)
 
 
-def _ask_body(text: str, buttons: list[str] | None, timeout: int) -> dict:
+def _image_base64(path: str) -> str:
+    """The file at `path`, base64-encoded for `image_base64`; PingwaError when it cannot
+    be read or is over IMAGE_MAX_BYTES (the server checks the type)."""
+    try:
+        size = os.path.getsize(path)
+        if size > IMAGE_MAX_BYTES:
+            raise PingwaError(
+                f"The image {path} is {size} bytes, over the 5 MB limit.",
+                code="image_too_large",
+                action="Shrink the image (lower resolution, or JPEG instead of PNG).")
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode("ascii")
+    except OSError as exc:
+        raise PingwaError(f"Cannot read the image {path}: {exc.strerror or exc}",
+                          code="image_unreadable",
+                          action="Pass the path of a PNG, JPEG or WebP file.") from exc
+
+
+def _ask_body(text: str, buttons: list[str] | None, timeout: int,
+              to: str | list[str] | None = "me", mode: str | None = None) -> dict:
     body: dict = {"text": text, "timeout": timeout}
     if buttons:
         body["buttons"] = buttons
-    return body
+    if mode:
+        body["mode"] = mode
+    return _with_to(body, to)
+
+
+def _schedule_body(text: str, **fields) -> dict:
+    """Only the fields given go on the wire (the API wants exactly one of at / every_s /
+    cron and refuses unknown fields)."""
+    return {"text": text, **{k: v for k, v in fields.items() if v is not None and v != []}}
 
 
 def _inbox_path(since: str | None, wait: int) -> str:

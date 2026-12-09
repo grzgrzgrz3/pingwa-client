@@ -3,7 +3,7 @@
   "name": "io.github.grzgrzgrz3/pingwa",
   "title": "pingwa",
   "description": "WhatsApp notifications + human-in-the-loop for AI agents. Send 'join mcp' on WhatsApp, get a key.",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "websiteUrl": "https://pingwa.dev",
   "repository": {
     "url": "https://github.com/grzgrzgrz3/pingwa-client",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "pingwa",
-      "version": "0.4.3",
+      "version": "0.5.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

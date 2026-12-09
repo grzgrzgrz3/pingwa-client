@@ -1,6 +1,6 @@
 """`pingwa` command-line interface.
 
-Commands: send, me, mcp. Reads PINGWA_KEY (and optional PINGWA_BASE_URL) from the
+Commands: send, ask, replies, me, upgrade, keys, webhooks, schedule, listen, mcp. Reads PINGWA_KEY (and optional PINGWA_BASE_URL) from the
 environment. CI-friendly: non-zero exit on failure, actionable message on stderr.
 """
 import argparse
@@ -27,7 +27,7 @@ def _version() -> str:
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pingwa",
-        description="WhatsApp notifications for AI agents & scripts. "
+        description=tools.ONE_LINER + " "
                     "Set PINGWA_KEY (a pw_... key from sending 'join' on WhatsApp).")
     p.add_argument("--version", action="version", version=f"pingwa {_version()}")
     p.add_argument("--base-url", default=None,
@@ -39,6 +39,22 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--image-url", dest="image_url", default=None, metavar="URL",
                    help="public https image URL to attach (shown with the text as caption; "
                         "delivered as an image only inside your open 24h window)")
+    s.add_argument("--image", dest="image", default=None, metavar="PATH",
+                   help="local PNG, JPEG or WebP file to attach (at most 5 MB; no public URL "
+                        "needed; shown as an image only inside your open 24h window)")
+    s.add_argument("--to", default="me", metavar="WHO",
+                   help='who gets it: "me" (default), "team", or a comma-separated list of '
+                        "team member names or ids")
+    s.add_argument("--ack", action="store_true",
+                   help='add an "On it" button; to a team the first tap wins and the others '
+                        "are told")
+    s.add_argument("--action", action="append", dest="actions", metavar="ENTRY",
+                   help='an alert button (repeat, up to 3): an action id, "ack", "snooze" '
+                        '(1h) or "snooze:<minutes>"; a snooze needs --topic')
+    s.add_argument("--topic", default=None, metavar="TOPIC",
+                   help="what the alert is about: a Snooze tap mutes later sends with it")
+    s.add_argument("--ref", default=None, metavar="REF",
+                   help="your own string, sent back with an action's run as context.ref")
     s.add_argument("--json", action="store_true", help="print the raw JSON response")
 
     a = sub.add_parser("ask", help="ask your phone a question and wait for the reply (free text or a button)")
@@ -46,6 +62,12 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("--button", action="append", dest="buttons", metavar="TITLE",
                    help="add a tappable reply button (repeatable, up to 3); omit for a free-text answer")
     a.add_argument("--timeout", type=int, default=60, help="seconds to wait for the human (max 90)")
+    a.add_argument("--to", default="me", metavar="WHO",
+                   help='who is asked: "me" (default), "team", or a comma-separated list of '
+                        "team member names or ids (the first answer wins)")
+    a.add_argument("--mode", choices=("first", "all"), default=None,
+                   help='to a team: "first" (default, the first answer wins) or "all" '
+                        "(collect every member's answer)")
     a.add_argument("--json", action="store_true", help="print the raw JSON response")
 
     r = sub.add_parser("replies", help="pull inbound WhatsApp messages your phone sent (out-of-band instructions)")
@@ -71,6 +93,34 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="https URL (for add) or webhook id/url (for rm)")
     w.add_argument("--json", action="store_true", help="print the raw JSON response")
 
+    sc = sub.add_parser(
+        "schedule", help="send yourself a WhatsApp message later: once, every N seconds or on "
+                         "a cron schedule (list, add, pause, resume, rm)")
+    sc.add_argument("action", nargs="?", choices=["list", "add", "pause", "resume", "rm"],
+                    default="list")
+    sc.add_argument("target", nargs="?",
+                    help="the message text (add; '-' or none reads stdin), or a schedule's "
+                         "name or id (pause, resume, rm)")
+    sc.add_argument("--at", default=None, metavar="ISO",
+                    help="once, at this time (ISO 8601; without an offset: in --tz)")
+    sc.add_argument("--every", type=int, default=None, metavar="SECONDS",
+                    help="repeat every N seconds (at least 900)")
+    sc.add_argument("--cron", default=None, metavar="EXPR",
+                    help='repeat on a 5-field cron expression, e.g. "0 9 * * 1-5"')
+    sc.add_argument("--tz", default=None, metavar="ZONE",
+                    help="IANA timezone, e.g. Europe/Warsaw (default: your phone country's)")
+    sc.add_argument("--name", default=None, help="a short name to cancel it by")
+    sc.add_argument("--button", action="append", dest="buttons", metavar="TITLE",
+                    help="add a reply option (repeatable, up to 3)")
+    sc.add_argument("--json", action="store_true", help="print the raw JSON response")
+
+    li = sub.add_parser(
+        "listen", help="run your actions here when a WhatsApp button is tapped (no public "
+                       "address needed; runs as a service, reconnects on its own)")
+    li.add_argument("--config", required=True, metavar="FILE",
+                    help='TOML: [actions] <action id or label> = "<command>"; optional '
+                         "[listen] timeout = <seconds below 15>")
+
     sub.add_parser("mcp", help="run the pingwa MCP server over stdio (Claude Desktop/Code)")
     return p
 
@@ -79,15 +129,39 @@ def _client(args) -> PingwaClient:
     return PingwaClient.from_env(base_url=args.base_url)
 
 
+def _to(raw: str | None) -> str | list[str]:
+    """--to: "me", "team", or a comma-separated list of member names / ids."""
+    raw = (raw or "me").strip()
+    if raw.lower() in ("me", "team"):
+        return raw.lower()
+    return [p.strip() for p in raw.split(",") if p.strip()] or "me"
+
+
+def _action_entry(raw: str):
+    """--action: "snooze:<minutes>" is {"snooze": minutes}; anything else as typed."""
+    name, sep, minutes = raw.strip().partition(":")
+    if sep and name == "snooze" and minutes.isdigit():
+        return {"snooze": int(minutes)}
+    return raw.strip()
+
+
 def _cmd_send(args) -> int:
     text = args.text
     if text is None or text == "-":
         text = sys.stdin.read()
     client = _client(args)
+    to = _to(getattr(args, "to", None))
+    extra = tools._extra(getattr(args, "ack", False),
+                         actions=[_action_entry(a) for a in getattr(args, "actions", None) or []],
+                         topic=getattr(args, "topic", None), ref=getattr(args, "ref", None))
+    if getattr(args, "image", None):  # img-01: only when given
+        extra["image_path"] = args.image
     if args.json:
-        print(jsonlib.dumps(client.notify(text.strip(), args.image_url)))
+        print(jsonlib.dumps(client.notify(text.strip(), args.image_url, **extra)
+                            if to == "me"
+                            else client.notify(text.strip(), args.image_url, to, **extra)))
     else:
-        print(tools.notify_tool(client, text, args.image_url))
+        print(tools.notify_tool(client, text, args.image_url, to, **extra))
     return EXIT_OK
 
 
@@ -96,16 +170,21 @@ def _cmd_ask(args) -> int:
     if text is None or text == "-":
         text = sys.stdin.read()
     client = _client(args)
+    to = _to(getattr(args, "to", None))
+    extra = {"mode": args.mode} if getattr(args, "mode", None) else {}
     if args.json:
         try:
-            print(jsonlib.dumps(client.ask(text.strip(), args.buttons, args.timeout)))
+            print(jsonlib.dumps(client.ask(text.strip(), args.buttons, args.timeout)
+                                if to == "me"
+                                else client.ask(text.strip(), args.buttons, args.timeout, to,
+                                                **extra)))
         except PingwaError as exc:
             if exc.status == 408:  # timeout is normal flow: question delivered, no answer yet
                 print(jsonlib.dumps({"answered": False, "error": exc.code, "message": exc.message}))
                 return EXIT_OK
             raise
     else:
-        print(tools.ask_tool(client, text, args.buttons, args.timeout))
+        print(tools.ask_tool(client, text, args.buttons, args.timeout, to, **extra))
     return EXIT_OK
 
 
@@ -177,6 +256,42 @@ def _cmd_webhooks(args) -> int:
     return EXIT_OK
 
 
+def _cmd_schedule(args) -> int:
+    client = _client(args)
+    if args.action == "add":
+        text = args.target
+        if text is None or text == "-":
+            text = sys.stdin.read()
+        fields = {"at": args.at, "every_s": args.every, "cron": args.cron,
+                  "timezone": args.tz, "name": args.name, "buttons": args.buttons}
+        if args.json:
+            print(jsonlib.dumps(client.create_schedule(text.strip(), **fields)))
+        else:
+            print(tools.schedule_tool(client, text, **fields))
+        return EXIT_OK
+    if args.action in ("pause", "resume", "rm"):
+        if not args.target:
+            print(f"error: 'pingwa schedule {args.action}' needs a schedule name or id "
+                  "(run 'pingwa schedule list')", file=sys.stderr)
+            return EXIT_ERR
+        if args.action == "rm":
+            print(tools.cancel_schedule_tool(client, args.target))
+        else:
+            print(tools.pause_schedule_tool(client, args.target, args.action == "pause"))
+        return EXIT_OK
+    if args.json:
+        print(jsonlib.dumps(client.list_schedules()))
+    else:
+        print(tools.list_schedules_tool(client))
+    return EXIT_OK
+
+
+def _cmd_listen(args) -> int:
+    from pingwa.client import listen
+    client = _client(args)  # PINGWA_KEY (exit 2 without one); never printed
+    return listen.main(args.config, client.key, client.base_url)
+
+
 def _cmd_mcp(args) -> int:
     from pingwa.client.mcp_stdio import main as mcp_main
     mcp_main()
@@ -210,7 +325,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERR
     handlers = {"send": _cmd_send, "ask": _cmd_ask, "replies": _cmd_replies,
                 "me": _cmd_me, "upgrade": _cmd_upgrade, "keys": _cmd_keys,
-                "webhooks": _cmd_webhooks, "mcp": _cmd_mcp}
+                "webhooks": _cmd_webhooks, "schedule": _cmd_schedule, "listen": _cmd_listen,
+                "mcp": _cmd_mcp}
     try:
         return handlers[args.command](args)
     except MissingKeyError as exc:

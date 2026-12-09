@@ -94,3 +94,13 @@ def test_upgrade_tool_returns_portal_link_when_already_pro():
         200, json={"url": "https://billing.stripe.com/p/1"})
     out = upgrade_tool(_client())
     assert "https://billing.stripe.com/p/1" in out and "manage" in out.lower()
+
+
+@respx.mock
+def test_status_tool_explains_country_rate_quota():
+    respx.get(f"{BASE}/v1/me").respond(200, json={
+        "plan": "free", "active": True, "window_open": True,
+        "usage": {"paid_used": 4, "paid_quota": 10, "plan_quota": 30,
+                  "quota_reason": "country_rate", "quota_market": "Germany"}})
+    out = status_tool(_client())
+    assert "quota_used=4/10" in out and "plan has 30" in out and "Germany" in out
