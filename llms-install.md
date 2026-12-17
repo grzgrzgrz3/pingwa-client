@@ -19,8 +19,10 @@ connects their WhatsApp number there. No key to copy.
 
 ## Option 2: local stdio server
 
-Needs `uv`. The user sends `join mcp` on WhatsApp to +48 797 882 513 and gets an API key
-(`pw_...`) in the reply. Ask the user for the key; never invent one.
+Needs `uv`. The user opens https://pingwa.dev/join/mcp on their phone. It opens WhatsApp
+with `join mcp` ready to send to pingwa's current number. The reply holds an API key
+(`pw_...`). Ask the user for the key; never invent one. Do not hard-code a pingwa phone
+number: the link always points at the right one.
 
 ```json
 {
